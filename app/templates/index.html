@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Task Manager</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<main>
+<header><div><p class="eyebrow">DEVSECOPS LAB</p><h1>Task Manager</h1><p>Organize your deployment checklist.</p></div><div id="environment" class="pill">Loading…</div></header>
+<section class="stats"><div><span>Total</span><strong id="total">0</strong></div><div><span>Completed</span><strong id="completed">0</strong></div><div><span>Pending</span><strong id="pending">0</strong></div></section>
+<section class="panel"><h2>My tasks</h2><form id="task-form"><label for="title">New task</label><div class="form-row"><input id="title" maxlength="200" required placeholder="e.g. Verify Stage rollout"><button>Add task</button></div></form>
+<p id="status" role="status"></p><ul id="tasks"></ul></section>
+<footer>Version <span id="version">—</span> · Temporary lab data</footer>
+</main>
+</body>
+</html>

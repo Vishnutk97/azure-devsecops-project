@@ -1,0 +1,13 @@
+replicaCount: 1
+environment: dev
+version: local
+image:
+  repository: example.azurecr.io/task-manager
+  digest: ""
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

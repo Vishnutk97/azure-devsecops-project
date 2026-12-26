@@ -1,0 +1,14 @@
+rules:
+  - id: lab-no-dynamic-eval
+    languages: [python]
+    message: Do not evaluate arbitrary Python strings.
+    severity: ERROR
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: exec(...)
+  - id: lab-no-shell-true
+    languages: [python]
+    message: Avoid invoking a shell with dynamic command strings.
+    severity: ERROR
+    pattern: subprocess.$FUNC(..., shell=True, ...)

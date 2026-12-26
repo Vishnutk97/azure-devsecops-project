@@ -1,0 +1,148 @@
+trigger:
+  branches:
+    include: [main]
+  paths:
+    exclude: [docs/**, README.md]
+pr:
+  branches:
+    include: [main]
+variables:
+  - group: devsecops-config
+pool:
+  vmImage: ubuntu-24.04
+stages:
+  - stage: CI
+    jobs:
+      - job: TestAndSecurity
+        timeoutInMinutes: 40
+        steps:
+          - checkout: self
+            fetchDepth: 0
+            persistCredentials: false
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.12'
+          - bash: |
+              set -euo pipefail
+              mkdir -p reports
+              python -m pip install -r requirements-dev.txt
+              python -m pytest --cov=app --cov-report=xml:reports/coverage.xml --cov-fail-under=80 --junitxml=reports/junit.xml
+            displayName: Unit tests and coverage
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: reports/junit.xml
+          - task: PublishCodeCoverageResults@2
+            condition: succeededOrFailed()
+            inputs:
+              summaryFileLocation: $(Build.SourcesDirectory)/reports/coverage.xml
+          - bash: bash scripts/scan-source.sh
+            displayName: Semgrep, Gitleaks and Trivy SCA
+          - bash: bash scripts/scan-iac.sh
+            displayName: Scan Terraform and rendered Kubernetes manifests
+            condition: succeededOrFailed()
+          - publish: reports
+            artifact: ci-evidence
+            condition: succeededOrFailed()
+  - stage: Quality
+    dependsOn: CI
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - job: Sonar
+        steps:
+          - checkout: self
+            fetchDepth: 0
+          - download: current
+            artifact: ci-evidence
+          - bash: cp "$(Pipeline.Workspace)/ci-evidence/coverage.xml" coverage.xml
+          - task: SonarCloudPrepare@4
+            inputs:
+              SonarCloud: sc-sonarqube-cloud
+              organization: $(SONAR_ORG)
+              scannerMode: cli
+              configMode: manual
+              cliProjectKey: $(SONAR_PROJECT_KEY)
+              cliProjectName: Azure DevSecOps Task Manager
+              cliSources: app
+              extraProperties: |
+                sonar.tests=tests
+                sonar.python.version=3.12
+                sonar.python.coverage.reportPaths=coverage.xml
+                sonar.sourceEncoding=UTF-8
+                sonar.qualitygate.wait=true
+                sonar.qualitygate.timeout=600
+          - task: SonarCloudAnalyze@4
+            inputs:
+              jdkversion: JAVA_HOME_17_X64
+          - task: SonarCloudPublish@4
+            condition: succeededOrFailed()
+            inputs:
+              pollingTimeoutSec: '600'
+  - stage: Package
+    dependsOn: Quality
+    condition: and(eq(dependencies.Quality.result, 'Succeeded'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: PublishPackage
+        steps:
+          - checkout: self
+          - bash: |
+              set -euo pipefail
+              mkdir -p "$(Build.ArtifactStagingDirectory)/bundle"
+              cp -r app requirements.txt Dockerfile .dockerignore helm "$(Build.ArtifactStagingDirectory)/bundle/"
+              helm lint helm/task-manager --set-string image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              tar -czf "$(Build.ArtifactStagingDirectory)/application.tar.gz" -C "$(Build.ArtifactStagingDirectory)/bundle" .
+            displayName: Package validated source and Helm chart
+          - publish: $(Build.ArtifactStagingDirectory)
+            artifact: app-package
+  - stage: Image
+    dependsOn: Package
+    condition: and(eq(dependencies.Package.result, 'Succeeded'), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['DEPLOY_ENABLED'], 'true'))
+    jobs:
+      - job: BuildImage
+        timeoutInMinutes: 40
+        steps:
+          - checkout: self
+          - download: current
+            artifact: app-package
+          - bash: |
+              set -euo pipefail
+              docker build --pull -t "$(ACR_NAME).azurecr.io/task-manager:$(Build.BuildId)" "$(Pipeline.Workspace)/app-package/bundle"
+              bash scripts/scan-image.sh
+            displayName: Docker build, SBOM and image scan
+            env:
+              IMAGE: $(ACR_NAME).azurecr.io/task-manager:$(Build.BuildId)
+          - bash: rm -f reports/image.tar
+            condition: always()
+          - publish: reports
+            artifact: image-security
+            condition: succeededOrFailed()
+          - task: AzureCLI@2
+            displayName: Push scanned image and record immutable digest
+            inputs:
+              azureSubscription: sc-azure-deploy
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                az acr login -n "$(ACR_NAME)"
+                repo="$(ACR_NAME).azurecr.io/task-manager"
+                tag="$(Build.BuildId)"
+                docker push "$repo:$tag"
+                digest=$(az acr repository show -n "$(ACR_NAME)" --image "task-manager:$tag" --query digest -o tsv)
+                [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+                mkdir -p "$(Build.ArtifactStagingDirectory)/release"
+                jq -n --arg repository "$repo" --arg digest "$digest" --arg version "$tag" --arg commit "$(Build.SourceVersion)" '{repository:$repository,digest:$digest,version:$version,commit:$commit}' > "$(Build.ArtifactStagingDirectory)/release/release.json"
+                docker logout "$(ACR_NAME).azurecr.io"
+          - publish: $(Build.ArtifactStagingDirectory)/release
+            artifact: release
+  - template: pipelines/templates/deploy.yml
+    parameters:
+      stageName: Dev
+      namespace: dev
+      dependency: Image
+  - template: pipelines/templates/deploy.yml
+    parameters:
+      stageName: Stage
+      namespace: stage
+      dependency: Dev

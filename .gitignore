@@ -1,0 +1,17 @@
+__pycache__/
+.pytest_cache/
+.venv/
+.coverage
+coverage.xml
+reports/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfbackend
+!*.example
+.env
+.env.*
+.kube/
+.DS_Store

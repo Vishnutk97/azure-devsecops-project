@@ -1,0 +1,37 @@
+parameters:
+  - name: stageName
+    type: string
+  - name: namespace
+    type: string
+  - name: dependency
+    type: string
+stages:
+  - stage: ${{ parameters.stageName }}
+    dependsOn: ${{ parameters.dependency }}
+    condition: and(eq(dependencies.${{ parameters.dependency }}.result, 'Succeeded'), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['DEPLOY_ENABLED'], 'true'))
+    jobs:
+      - deployment: Deploy
+        environment: ${{ parameters.namespace }}
+        timeoutInMinutes: 40
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - download: current
+                  artifact: release
+                - download: current
+                  artifact: app-package
+                - task: AzureCLI@2
+                  displayName: Deploy digest, verify and ZAP baseline
+                  inputs:
+                    azureSubscription: sc-azure-deploy
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      bash scripts/deploy-and-test.sh "${{ parameters.namespace }}" "$(Pipeline.Workspace)/release/release.json" "$(Pipeline.Workspace)/app-package/bundle/helm/task-manager"
+                - publish: reports
+                  artifact: dast-${{ parameters.namespace }}
+                  condition: succeededOrFailed()

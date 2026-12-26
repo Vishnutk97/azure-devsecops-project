@@ -1,0 +1,104 @@
+trigger: none
+pr: none
+parameters:
+  - name: action
+    displayName: Infrastructure action
+    type: string
+    default: plan
+    values:
+      - plan
+      - apply
+      - destroy
+variables:
+  - group: devsecops-config
+pool:
+  vmImage: ubuntu-24.04
+stages:
+  - stage: Plan
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: TerraformPlan
+        timeoutInMinutes: 40
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - bash: bash scripts/install-terraform.sh
+            displayName: Install Terraform
+          - bash: terraform fmt -check -recursive terraform
+            displayName: Terraform formatting check
+          - bash: bash scripts/scan-iac.sh
+            displayName: IaC security scan
+            condition: and(succeeded(), ne('${{ parameters.action }}', 'destroy'))
+          - task: AzureCLI@2
+            displayName: Terraform init, validate and plan
+            inputs:
+              azureSubscription: sc-azure-infra
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                source scripts/terraform-auth.sh
+                bash scripts/terraform-init.sh
+                terraform -chdir=terraform validate
+                mkdir -p "$(Build.ArtifactStagingDirectory)/plan"
+                args=()
+                if [[ '${{ parameters.action }}' == destroy ]]; then args+=(-destroy); fi
+                terraform -chdir=terraform plan -input=false -lock-timeout=5m "${args[@]}" -out=change.tfplan
+                cp terraform/change.tfplan terraform/.terraform.lock.hcl "$(Build.ArtifactStagingDirectory)/plan/"
+                terraform -chdir=terraform show -no-color change.tfplan > "$(Build.ArtifactStagingDirectory)/plan/review.txt"
+            env:
+              STATE_ACCOUNT: $(STATE_ACCOUNT)
+              TF_VAR_acr_name: $(ACR_NAME)
+              TF_VAR_infra_principal_id: $(INFRA_OBJECT_ID)
+              TF_VAR_deploy_principal_id: $(DEPLOY_OBJECT_ID)
+              TF_VAR_operator_object_id: $(OPERATOR_OBJECT_ID)
+              TF_VAR_node_count: $(NODE_COUNT)
+              TF_VAR_node_vm_size: $(NODE_VM_SIZE)
+          - publish: $(Build.ArtifactStagingDirectory)/plan
+            artifact: terraform-plan
+          - publish: reports
+            artifact: iac-scan
+            condition: and(always(), ne('${{ parameters.action }}', 'destroy'))
+  - stage: ApplyOrDestroy
+    dependsOn: Plan
+    condition: and(succeeded(), ne('${{ parameters.action }}', 'plan'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: ChangeInfrastructure
+        environment: infra-change
+        timeoutInMinutes: 90
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - download: current
+                  artifact: terraform-plan
+                - bash: bash scripts/install-terraform.sh
+                  displayName: Install Terraform
+                - task: AzureCLI@2
+                  displayName: Apply exact reviewed plan
+                  inputs:
+                    azureSubscription: sc-azure-infra
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      source scripts/terraform-auth.sh
+                      cp "$(Pipeline.Workspace)/terraform-plan/.terraform.lock.hcl" terraform/
+                      bash scripts/terraform-init.sh
+                      terraform -chdir=terraform apply -input=false -lock-timeout=5m "$(Pipeline.Workspace)/terraform-plan/change.tfplan"
+                  env:
+                    STATE_ACCOUNT: $(STATE_ACCOUNT)
+                - task: AzureCLI@2
+                  displayName: Initialize Dev and Stage namespaces
+                  condition: and(succeeded(), eq('${{ parameters.action }}', 'apply'))
+                  inputs:
+                    azureSubscription: sc-azure-infra
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      bash scripts/create-namespaces.sh

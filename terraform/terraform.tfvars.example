@@ -1,0 +1,6 @@
+acr_name             = "yourgloballyuniqueacr"
+infra_principal_id   = "INFRA_SERVICE_PRINCIPAL_OBJECT_ID"
+deploy_principal_id  = "DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID"
+operator_object_id   = "YOUR_ENTRA_USER_OBJECT_ID"
+node_count           = 1
+node_vm_size         = "Standard_D4as_v5"
